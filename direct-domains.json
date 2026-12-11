@@ -1,0 +1,32 @@
+{
+  "version": 2,
+  "rules": [
+    {
+      "domain_suffix": [
+        "quark.cn",
+        "myquark.cn",
+        "uc.cn",
+        "ucweb.com",
+        "alipan.com",
+        "aliyundrive.com",
+        "myapp.com",
+        "myqcloud.com",
+        "qcloud.com",
+        "cdntips.net",
+        "baidupcs.com",
+        "123pan.com",
+        "oppo.com",
+        "oppomobile.com",
+        "heytap.com",
+        "heytapdl.com",
+        "heytapimage.com",
+        "coloros.com",
+        "vivo.com",
+        "huawei.com",
+        "vmall.com",
+        "hicloud.com",
+        "dbankcdn.com"
+      ]
+    }
+  ]
+}
