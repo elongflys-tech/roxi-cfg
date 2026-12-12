@@ -1,0 +1,35 @@
+# Hand-curated pinned direct domains (always preserved in direct-domains.json).
+# One domain suffix per line; comments start with '#'.
+
+# Domestic browsers & cloud disks
+quark.cn
+myquark.cn
+uc.cn
+ucweb.com
+alipan.com
+aliyundrive.com
+baidupcs.com
+123pan.com
+
+# Tencent / Yingyongbao download CDNs
+myapp.com
+myqcloud.com
+qcloud.com
+cdntips.net
+
+# Smartphone app stores & OS update CDNs (OPPO/ColorOS, vivo, Huawei)
+oppo.com
+oppomobile.com
+heytap.com
+heytapdl.com
+heytapdownload.com
+heytapimage.com
+coloros.com
+allawnfs.com
+allawno.com
+allawntech.com
+vivo.com
+huawei.com
+vmall.com
+hicloud.com
+dbankcdn.com

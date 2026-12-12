@@ -1,0 +1,178 @@
+name: Sync Direct Domains
+
+on:
+  schedule:
+    # Weekly on Sunday 19:17 UTC (Monday 03:17 UTC+8)
+    - cron: '17 19 * * 0'
+  workflow_dispatch:
+    inputs:
+      allow_large_delta:
+        description: 'Allow auto-commit to main even when churn exceeds 15% threshold'
+        required: false
+        default: false
+        type: boolean
+  pull_request:
+    paths:
+      - 'direct-domains.json'
+      - 'proxy-domains.json'
+      - 'rules/**'
+      - 'scripts/**'
+      - 'tests/**'
+      - '.github/workflows/sync-direct-domains.yml'
+  push:
+    branches:
+      - main
+    paths:
+      - 'direct-domains.json'
+      - 'proxy-domains.json'
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: sync-direct-domains-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Run unit tests & static safety checks
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Purge jsDelivr CDN cache after merge to main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          set -euo pipefail
+          for f in direct-domains.json proxy-domains.json; do
+            echo "Purging jsDelivr cache for $f..."
+            curl -fsSL "https://purge.jsdelivr.net/gh/${GITHUB_REPOSITORY}@main/$f"
+            echo ""
+            python3 -c "
+          import json, urllib.request
+          url = 'https://cdn.jsdelivr.net/gh/${GITHUB_REPOSITORY}@main/$f'
+          data = json.loads(urllib.request.urlopen(url, timeout=20).read().decode('utf-8'))
+          assert data.get('version') == 2 and isinstance(data.get('rules'), list)
+          print('Verified CDN JSON:', url, 'domains=', len(data['rules'][0].get('domain_suffix', [])))
+          "
+          done
+
+  sync:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    needs: validate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Sync from upstream public rule lists
+        id: run_sync
+        env:
+          ALLOW_LARGE: ${{ inputs.allow_large_delta == true && '1' || '0' }}
+        run: |
+          set -euo pipefail
+          EXTRA_ARGS=()
+          if [ "$ALLOW_LARGE" = "1" ]; then
+            EXTRA_ARGS+=(--allow-large-delta)
+          fi
+          python3 scripts/sync_direct_domains.py --report-json /tmp/sync_report.json "${EXTRA_ARGS[@]}"
+          python3 -m unittest discover -s tests -v
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          r = json.loads(open("/tmp/sync_report.json", encoding="utf-8").read())
+          print(f"decision={r['decision']}")
+          print(f"added={r['added_count']}")
+          print(f"removed={r['removed_count']}")
+          print(f"new_count={r['new_count']}")
+          print(f"churn_ratio={r['churn_ratio']}")
+          PY
+
+      - name: Auto-commit & purge jsDelivr CDN (within safety threshold)
+        if: steps.run_sync.outputs.decision == 'auto_merge'
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add direct-domains.json
+          if git diff --cached --quiet; then
+            echo "No staged diff; skipping commit."
+            exit 0
+          fi
+          MSG="chore(rules): sync direct-domains.json (+${{ steps.run_sync.outputs.added }} / -${{ steps.run_sync.outputs.removed }}, total ${{ steps.run_sync.outputs.new_count }})"
+          git commit -m "$MSG"
+          git pull --rebase origin main
+          git push origin HEAD:main
+          curl -fsSL "https://purge.jsdelivr.net/gh/${GITHUB_REPOSITORY}@main/direct-domains.json"
+          echo ""
+          python3 -c "
+          import json, urllib.request
+          url = 'https://cdn.jsdelivr.net/gh/${GITHUB_REPOSITORY}@main/direct-domains.json'
+          data = json.loads(urllib.request.urlopen(url, timeout=20).read().decode('utf-8'))
+          assert data.get('version') == 2
+          print('Live CDN verified:', len(data['rules'][0]['domain_suffix']), 'domains')
+          "
+
+      - name: Divert to Pull Request (churn exceeded threshold)
+        if: steps.run_sync.outputs.decision == 'open_pr'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          BRANCH="auto/sync-direct-domains"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$BRANCH"
+          git add direct-domains.json
+          TITLE="chore(rules): review large direct-domains.json update (+${{ steps.run_sync.outputs.added }} / -${{ steps.run_sync.outputs.removed }})"
+          git commit -m "$TITLE"
+          git push --force origin "$BRANCH"
+
+          python3 - <<'PY' > /tmp/pr_body.md
+          import json
+          r = json.loads(open("/tmp/sync_report.json", encoding="utf-8").read())
+          lines = [
+              "## Automated Direct-Domain Sync (Circuit-Breaker Review)",
+              "",
+              "Upstream rule delta exceeded the automatic push threshold (`15%` churn or `>20` removals) and was diverted to a Pull Request for review.",
+              "",
+              f"- **Previous count**: `{r['old_count']}`",
+              f"- **New count**: `{r['new_count']}` (`{r['bytes']}` bytes)",
+              f"- **Delta**: `+{r['added_count']}` / `-{r['removed_count']}` (churn `{r['churn_ratio']:.2%}`)",
+              "",
+              "### Sample Added Domains (up to 40)",
+              "```",
+              "\n".join(r["added_sample"]) or "(none)",
+              "```",
+              "",
+              "### Sample Removed Domains (up to 40)",
+              "```",
+              "\n".join(r["removed_sample"]) or "(none)",
+              "```",
+          ]
+          print("\n".join(lines))
+          PY
+
+          EXISTING_PR=$(gh pr list --head "$BRANCH" --base main --state open --json number -q '.[0].number // empty')
+          if [ -n "$EXISTING_PR" ]; then
+            gh pr edit "$EXISTING_PR" --title "$TITLE" --body-file /tmp/pr_body.md
+            echo "Updated existing PR #$EXISTING_PR"
+          else
+            gh pr create --base main --head "$BRANCH" --title "$TITLE" --body-file /tmp/pr_body.md
+          fi
