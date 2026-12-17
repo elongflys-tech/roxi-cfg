@@ -10,6 +10,8 @@ gstatic.com
 ggpht.com
 googleusercontent.com
 android.com
+ai.google.dev
+antigravity.google
 gvt0.com
 gvt1.com
 gvt2.com
